@@ -139,15 +139,42 @@ async function signsNear(d) {
     return kind && la ? [{ at: [la, ln], kind, value: v }] : [];
   });
 }
-// A sign applies to the street within 25 m of it: a no-parking sign makes the street no-parking, a parking sign parkable.
+// Distance in metres from point p to the line of a street (not just its stored corner points, which can be far apart).
+function lineDist(p, path) {
+  const k = 111320, c = Math.cos(p[0] * Math.PI / 180);
+  let best = Infinity;
+  for (let i = 1; i < path.length; i++) {
+    const ax = (path[i - 1][1] - p[1]) * k * c, ay = (path[i - 1][0] - p[0]) * k;
+    const dx = (path[i][1] - p[1]) * k * c - ax, dy = (path[i][0] - p[0]) * k - ay;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return path.length === 1 ? metres(p, path[0]) : best;
+}
+// A parking sign makes the nearest street line within 20 m parkable. A no-parking sign is applied safely: every street
+// line within 20 m of it (at a corner we can't tell which street it is for), plus the other pieces of those streets
+// within 150 m (OpenStreetMap splits one street into several pieces). Parking signs go first so no-parking wins.
+const SIGN_M = 20, SIGN_REACH_M = 150;
 function applySigns(streets, signs) {
-  for (const sg of signs) {
-    let best = null, dist = 25;
-    for (const st of streets) for (const p of st.path) { const m = metres(p, sg.at); if (m < dist) { dist = m; best = st; } }
-    if (best) { best.cls = sg.kind === "no" ? NO : PARK; best.sign = sg.kind; }
+  for (const sg of [...signs].sort((a, b) => (a.kind === "no") - (b.kind === "no"))) {
+    const near = streets.map((st) => [st, lineDist(sg.at, st.path)]).filter(([, m]) => m <= SIGN_M).sort((x, y) => x[1] - y[1]);
+    if (!near.length) continue;
+    let covered = [near[0][0]];
+    if (sg.kind === "no") {
+      const hits = near.map(([st]) => st), names = new Set(hits.map((st) => st.name).filter(Boolean));
+      covered = streets.filter((st) => hits.includes(st) || (names.has(st.name) && lineDist(sg.at, st.path) <= SIGN_REACH_M));
+    }
+    for (const st of covered) { st.cls = sg.kind === "no" ? NO : PARK; st.sign = sg.kind; }
   }
 }
-console.assert((() => { const st = [{ cls: PARK, path: [[31.95, 35.9]] }]; applySigns(st, [{ at: [31.95005, 35.9], kind: "no" }]); return st[0].cls === NO && st[0].sign === "no"; })(), "applySigns");
+console.assert((() => {
+  // Sign 2 m off a 100 m straight piece (far from both corner points), plus a second piece of the same street.
+  const a = { name: "X", cls: PARK, path: [[31.95, 35.9], [31.95, 35.90106]] }, b = { name: "X", cls: PARK, path: [[31.95, 35.90106], [31.95, 35.9021]] };
+  const other = { name: "Y", cls: PARK, path: [[31.96, 35.9], [31.96, 35.901]] };
+  const cross = { name: "Z", cls: PARK, path: [[31.95015, 35.90053], [31.951, 35.90053]] }; // starts 15 m from the sign
+  applySigns([a, b, other, cross], [{ at: [31.95002, 35.90053], kind: "no" }]);
+  return a.cls === NO && b.cls === NO && cross.cls === NO && other.cls === PARK;
+})(), "applySigns");
 
 // Share of a street's kerb spaces that are free at this hour: 25% on a quiet street, down to 1% next to many busy places.
 // shortcut: a rule of thumb from road type and nearby opening hours, not counts; replace with logged counts per street.
