@@ -32,13 +32,12 @@ const LOOK = {
 };
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 // dest: chosen place { name, lat, lng } or null; area: OpenStreetMap data around it; origin: the driver's last known position.
-const state = { dest: null, area: null, origin: null, day: new Date().getDay(), walk: 5, focus: null };
+const state = { top: [], dest: null, area: null, origin: null, day: new Date().getDay(), walk: 5, focus: null };
 const mins = (t) => +t.slice(0, 2) * 60 + +t.slice(3);
-// Arrival time is minutes after midnight (0–1439). The PSUT forecast is stored per 15 minutes, so look up the nearest.
+// Arrival time is minutes after midnight (0–1439).
 const hhmm = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
 const fmtTime = (m) => { const h = Math.floor(m / 60) % 24; return `${(h + 11) % 12 + 1}:${pad(m % 60)} ${h < 12 ? "a.m." : "p.m."}`; };
-const slotKey = (m) => hhmm((Math.round(m / 15) * 15) % 1440);
-console.assert(slotKey(17 * 60 + 38) === "17:45" && slotKey(23 * 60 + 55) === "00:00" && fmtTime(17 * 60 + 38) === "5:38 p.m.", "time helpers");
+console.assert(hhmm(17 * 60 + 38) === "17:38" && fmtTime(17 * 60 + 38) === "5:38 p.m.", "time helpers");
 
 function metres([a, b], [c, d]) {
   const r = Math.PI / 180, x = (d - b) * r * Math.cos(((a + c) / 2) * r), y = (c - a) * r;
@@ -46,8 +45,6 @@ function metres([a, b], [c, d]) {
 }
 // shortcut: straight line x 1.3 for street detours; replace with walked times from the audit.
 const walkTo = (pt, d) => Math.max(1, Math.round(metres(pt, [d.lat, d.lng]) * 1.3 / P.config.walk_m_per_min));
-const walkMin = (s, d) => Math.min(...s.path.map((p) => walkTo(p, d)));
-const mid = (s) => s.path[Math.floor(s.path.length / 2)];
 
 // ---- traffic and busyness estimates (no live data: opening-hour patterns and Amman's rush hours) ----
 // Jordan's weekend is Friday and Saturday.
@@ -117,6 +114,38 @@ console.assert((() => {
   return parts.length === 2 && Math.abs(parts[0].len - 60) < 1 && parts[0].ends.length === 1 && parts[1].ends.length === 1;
 })(), "splitPath");
 
+// Street names: OpenStreetMap's name, else a name TomTom's address lookup found (NAMES, by OSM way id), else the
+// street described by the nearest named street it joins ("Side street off X"), so no street shows as unnamed.
+const NAMES = new Map(), ASKED = new Set();
+const norm = (n) => (n || "").toLowerCase().replace(/[^a-z\u0600-\u06ff]/g, ""); // "Khaleel Al-Saket St" = "Khaleel Al Saket St"
+const streetName = (st) => st.name || NAMES.get(st.way) || st.alias;
+function describeUnnamed(streets) {
+  const named = streets.filter((st) => st.name);
+  const byWay = new Map();
+  for (const st of streets) if (!st.name) (byWay.get(st.way) || byWay.set(st.way, []).get(st.way)).push(st);
+  for (const parts of byWay.values()) {
+    const ends = parts.flatMap((st) => st.ends), probe = ends.length ? ends : [parts[0].mid];
+    let best = null, dist = 80;
+    for (const n of named) for (const p of probe) { const m = lineDist(p, n.path); if (m < dist) { dist = m; best = n; } }
+    const alias = best ? `Side street off ${best.name}` : "Side street";
+    for (const st of parts) st.alias = alias;
+  }
+}
+// Ask TomTom's free address lookup for the real name of an unnamed street (once per street), then redraw.
+async function lookUpName(st) {
+  if (!TT || st.name || ASKED.has(st.way)) return;
+  ASKED.add(st.way);
+  try {
+    const [la, ln] = st.mid;
+    const r = await fetch(`https://api.tomtom.com/search/2/reverseGeocode/${la},${ln}.json?key=${TT}&radius=25&language=en-GB`);
+    const name = r.ok && (await r.json()).addresses?.[0]?.address?.streetName;
+    // TomTom snaps to the nearest road it knows, often the big street next to an alley. A name that already
+    // belongs to a nearby mapped street is that street, not this one, so keep the "side street" description.
+    const taken = state.area?.streets.some((x) => x.name && norm(x.name) === norm(name));
+    if (name && !taken) { NAMES.set(st.way, name); render(); }
+  } catch { /* keep the side-street description */ }
+}
+
 async function loadArea(d) {
   const near = (pt, m) => metres(pt, [d.lat, d.lng]) <= m, c = A.cell, keys = [];
   for (let a = Math.floor((d.lat - 0.006) / c); a <= Math.floor((d.lat + 0.006) / c); a++)
@@ -137,6 +166,7 @@ async function loadArea(d) {
       });
     }
   }
+  describeUnnamed(streets);
   const signs = await signsNear(d).catch(() => null); // null = Mapillary unreachable
   applySigns(streets, signs || []);
   return {
@@ -230,20 +260,6 @@ console.assert(capacity({ cls: PARK, path: [[31.95, 35.9], [31.95, 35.90065]] },
   && capacity({ cls: NO, path: [[31.95, 35.9], [31.95, 35.91]] }, [31.95, 35.9], 500) === 0, "capacity");
 const chanceCls = (p) => (p === null ? "off" : p >= 0.6 ? "good" : p >= 0.3 ? "mid" : "bad");
 
-function assess(s, m, dest, limit) {
-  const walk = walkMin(s, dest);
-  const legal = s.legal.some(([a, b]) => m >= mins(a) && m < mins(b));
-  const f = (P.forecast[s.id] || {})[slotKey(m)];
-  const p = f ? f.p_free : null;
-  let status, cls;
-  if (!legal) { status = "No parking at this time"; cls = "off"; }
-  else if (walk > limit) { status = "Longer walk than you chose"; cls = "off"; }
-  else if (p === null) { status = "No data yet"; cls = "off"; }
-  else { cls = p >= 0.6 ? "good" : p >= 0.3 ? "mid" : "bad"; status = LOOK[cls].word; }
-  const usable = legal && walk <= limit && p !== null && s.verified;
-  // Rank: chance of a space first; each walking minute costs 3 points.
-  return { s, walk, p, status, cls, usable, score: usable ? p - 0.03 * walk : -1 };
-}
 
 // ---- map ----
 const map = L.map("map", { zoomControl: false, preferCanvas: true }); // canvas: hundreds of street lines stay fast
@@ -275,10 +291,8 @@ const MapBtn = L.Control.extend({ onAdd() {
 new MapBtn({ position: "bottomleft" }).addTo(map);
 const layer = L.layerGroup().addTo(map);
 
-function focusSeg(id) {
-  const s = P.segments.find((x) => x.id === id);
-  map.fitBounds(L.latLngBounds(s.path), { padding: [70, 70], maxZoom: 18 });
-  state.focus = id; render();
+function focusStretch(st) {
+  state.focus = st.id; map.fitBounds(L.latLngBounds(st.path), { padding: [70, 70], maxZoom: 18 }); render();
   if (innerWidth < 900) $("map").scrollIntoView({ behavior: "smooth", block: "center" });
 }
 function focusPt(la, ln) {
@@ -287,7 +301,8 @@ function focusPt(la, ln) {
 }
 
 const JAM = ["#f5a623", "#f5a623", "#e8590c", "#b91c1c", "#b91c1c"]; // by TomTom magnitudeOfDelay 0–4
-function drawMap(all, ranked, dest, lots) {
+const LETTERS = "ABCDEFGH"; // the top streets around a destination get a letter on the map, the cards and the list
+function drawMap(dest, lots) {
   layer.clearLayers();
   const r = state.route;
   if (r) {
@@ -299,14 +314,17 @@ function drawMap(all, ranked, dest, lots) {
     L.marker(state.origin, { icon: L.divIcon({ className: "you", html: "<span>You</span>", iconSize: null }), keyboard: false, zIndexOffset: 2000 }).addTo(layer);
   }
   for (const st of state.streetsNow || []) {
-    const best = st === state.bestStreets?.[0], backup = st === state.bestStreets?.[1];
-    L.polyline(st.path, { color: LOOK[st.c].color, weight: best || backup ? 8 : st.cls === NO ? 3 : 4, opacity: st.cls === NO ? .55 : .9,
+    const top = state.top.includes(st), on = state.focus === st.id;
+    L.polyline(st.path, { color: LOOK[st.c].color, weight: on ? 10 : top ? 7 : st.cls === NO ? 3 : 4, opacity: st.cls === NO ? .55 : .9,
       dashArray: st.cls === NO ? "2 6" : st.cls === CHECK ? "7 6" : null, lineCap: "round" })
-      .bindTooltip(`${st.name || "Unnamed street"}, this ${Math.round(st.len)} m stretch${st.sign ? " (from a street sign)" : ""}: ${st.cls === NO ? "no parking" : `about ${st.cap} spaces, ${st.free || "under 1"} likely free, ${st.walk} min walk${st.cls === CHECK ? " (limited parking)" : ""}`}`)
-      .on("click", () => focusPt(...st.at)).addTo(layer);
-    if (best || backup) L.marker(st.at, { icon: L.divIcon({ className: `pin ${st.c}${best ? " is-best" : ""}`, html: `${LOOK[st.c].icon}<em>${best ? "Best" : "Backup"}</em>`, iconSize: null }),
-      keyboard: false, zIndexOffset: 1000 }).on("click", () => focusPt(...st.at)).addTo(layer);
+      .bindTooltip(() => `${streetName(st)}, this ${Math.round(st.len)} m stretch${st.sign ? " (from a street sign)" : ""}: ${st.cls === NO ? "no parking" : `about ${st.cap} spaces, ${st.free || "under 1"} likely free, ${st.walk} min walk${st.cls === CHECK ? " (limited parking)" : ""}`}`)
+      .on("click", () => { lookUpName(st); focusStretch(st); }).addTo(layer);
   }
+  state.top.forEach((st, i) => {
+    const tag = $("rank").checked && i < 2 ? `<em>${i ? "Backup" : "Best"}</em>` : "";
+    L.marker(st.at, { icon: L.divIcon({ className: `pin ${st.c}${i === 0 ? " is-best" : ""}`, html: `${LOOK[st.c].icon}<b>${LETTERS[i]}</b>${tag}`, iconSize: null }),
+      title: `${LETTERS[i]}: ${streetName(st)}`, keyboard: false, zIndexOffset: 1000 - i }).on("click", () => focusStretch(st)).addTo(layer);
+  });
   for (const sg of state.area?.signs || []) {
     L.marker(sg.at, { icon: L.divIcon({ className: `sign ${sg.kind}`, html: sg.kind === "no" ? "" : "P", iconSize: null }),
       title: sg.kind === "no" ? "No-parking sign (seen in street photos)" : "Parking sign (seen in street photos)", keyboard: false }).addTo(layer);
@@ -316,54 +334,25 @@ function drawMap(all, ranked, dest, lots) {
     L.marker([l.lat, l.lng], { icon: L.divIcon({ className: `lot${l === best ? " is-best" : ""}`, html: "P", iconSize: null }),
       title: `${l.name}${l.fee === "yes" ? " (paid)" : l.fee === "no" ? " (free)" : ""}`, keyboard: false }).addTo(layer);
   }
-  const showRank = $("rank").checked;
-  for (const a of all) {
-    const color = LOOK[a.cls].color, place = showRank ? ranked.indexOf(a) : -1, on = state.focus === a.s.id;
-    L.polyline(a.s.path, { color: "#fff", weight: on ? 17 : 13, opacity: 1, interactive: false }).addTo(layer);
-    L.polyline(a.s.path, { color, weight: on ? 11 : 8, dashArray: a.s.verified ? null : "8 10", lineCap: "round" })
-      .on("click", () => focusSeg(a.s.id)).addTo(layer);
-    const html = `${a.s.verified ? LOOK[a.cls].icon : ""}<b>${a.s.id}</b>${place >= 0 && place < 2 ? `<em>${place === 0 ? "Best" : "Backup"}</em>` : ""}`;
-    L.marker(mid(a.s), { icon: L.divIcon({ className: `pin ${a.cls}${a.s.verified ? "" : " unv"}${place === 0 ? " is-best" : ""}`, html, iconSize: null }),
-      title: `${a.s.id} ${a.s.name}: ${a.s.verified ? a.status : "unverified"}`, keyboard: false, zIndexOffset: place === 0 ? 1000 : 0 })
-      .on("click", () => focusSeg(a.s.id)).addTo(layer);
-  }
   if (dest) L.marker([dest.lat, dest.lng], { icon: L.divIcon({ className: "dest", html: `<span>${dest.name}</span>`, iconSize: null }), keyboard: false, zIndexOffset: 2000 }).addTo(layer);
 }
 
 // ---- panels ----
 const gmaps = (la, ln) => `https://www.google.com/maps/dir/?api=1&destination=${la},${ln}&travelmode=driving`;
-// Google's official Maps URL with the live traffic layer on: free, no key, opens in Google Maps.
-const dirUrl = (s) => gmaps(...mid(s));
 const meter = (a) => `<span class="meter ${a.cls}" aria-hidden="true"><i style="width:${Math.round((a.p || 0) * 100)}%"></i></span>`;
-const flags = (a) => {
-  const items = [...(a.s.access || []).map((x) => `<span class="flag">${ICON.alert}${x}</span>`), a.s.note ? `<span class="note">${a.s.note}</span>` : ""].join("");
-  return items ? `<span class="flags">${items}</span>` : "";
-};
 
-function pickCard(a, label, main) {
-  return `<article class="card pick ${main ? "main" : "alt"}">
-    <p class="kicker">${label}</p>
-    <h3><span class="tag ${a.cls}">${a.s.id}</span><span>${a.s.name}<small>${a.s.side}</small></span></h3>
-    <div class="facts">
-      <div><span class="pill ${a.cls}">${LOOK[a.cls].icon}${a.status}</span>${meter(a)}<small>Space found on ${Math.round(a.p * 100)}% of past visits</small></div>
-      <div class="walk"><b>${a.walk}</b><small>min walk</small></div>
-    </div>
-    ${flags(a)}
-    <div class="actions"><a class="btn" href="${dirUrl(a.s)}" target="_blank" rel="noopener">${ICON.nav}Open in Google Maps</a>
-      <button class="btn ghost" data-focus="${a.s.id}">Show on map</button></div></article>`;
-}
 function streetCard(st, label, main) {
-  const name = st.name || "Unnamed street";
+  const name = streetName(st), letter = LETTERS[state.top.indexOf(st)];
   return `<article class="card pick ${main ? "main" : "alt"}">
     <p class="kicker">${label}</p>
-    <h3><span class="tag ${st.c}">${LOOK[st.c].icon}</span><span>${name}<small>The ${Math.round(st.len)} m stretch marked ${main ? "Best" : "Backup"} on the map.
+    <h3><span class="tag ${st.c}">${letter}</span><span>${name}<small>The ${Math.round(st.len)} m stretch marked ${letter} on the map.
       ${st.sign === "yes" ? "Parking sign here." : st.cls === CHECK ? "Busy or narrow, parking is limited." : "No no-parking sign found here."}</small></span></h3>
     <div class="facts">
       <div><span class="pill ${st.c}">${LOOK[st.c].icon}${LOOK[st.c].word}</span>${meter({ cls: st.c, p: st.p })}<small>Room for about ${st.cap} cars on this stretch, about ${st.free || "under 1"} likely free. ${Math.round(st.p * 100)}% chance you find a space here.</small></div>
       <div class="walk"><b>${st.walk}</b><small>min walk</small></div>
     </div>
     <div class="actions"><a class="btn" href="${gmaps(...st.at)}" target="_blank" rel="noopener">${ICON.nav}Open in Google Maps</a>
-      <button class="btn ghost" data-pt="${st.at[0]},${st.at[1]}">Show on map</button></div></article>`;
+      <button class="btn ghost" data-st="${st.id}">Show on map</button></div></article>`;
 }
 function lotCard(l, label, main) {
   const fee = l.fee === "yes" ? "Paid" : l.fee === "no" ? "Free" : "Fee unknown";
@@ -413,8 +402,6 @@ function render() {
   $("walkOut").textContent = `${limit} min`;
   for (const b of document.querySelectorAll("#dest button")) b.setAttribute("aria-pressed", dest?.id === b.dataset.v);
 
-  const all = dest ? P.segments.map((s) => assess(s, m, dest, limit)) : [];
-  const ranked = all.filter((a) => a.usable && a.p > 0).sort((a, b) => b.score - a.score);
   const lots = (state.area?.lots || []).filter((l) => l.walk <= limit);
   // Only the part of each street within your walking limit counts (walking speed over the 1.3 detour factor).
   const radius = limit * P.config.walk_m_per_min / 1.3;
@@ -423,37 +410,35 @@ function render() {
     const f = freeShare(st, state.area, hour, state.day), p = st.cls === NO ? null : anyFree(f, cap);
     return Object.assign(st, { p, c: chanceCls(p), cap, free: Math.round(cap * f) });
   });
-  // Best parkable streets within the walk: chance first, each walking minute costs 3 points; one card per street name.
-  const names = new Set();
-  // Chance first, each walking minute costs 3 points, each likely-free space adds 1 (up to 10).
-  const rank = (st) => st.p - 0.03 * st.walk + 0.01 * Math.min(st.free, 10);
-  state.bestStreets = state.streetsNow.filter((st) => st.cls !== NO && st.walk <= limit && st.cap > 0)
+  // Top parkable streets within the walk, the best stretch of each: chance first, each walking minute costs 3 points,
+  // each likely-free space adds 1 (up to 10). They get letters A, B, C… on the map, cards and list.
+  const names = new Set(), rank = (st) => st.p - 0.03 * st.walk + 0.01 * Math.min(st.free, 10);
+  state.top = state.streetsNow.filter((st) => st.cls !== NO && st.walk <= limit && st.cap > 0)
     .sort((a, b) => rank(b) - rank(a))
-    .filter((st) => { const k = st.name || st.way; if (names.has(k)) return false; names.add(k); return true; }).slice(0, 2); // best stretch of each street
+    .filter((st) => { const k = norm(streetName(st)) || st.way; if (names.has(k)) return false; names.add(k); return true; }).slice(0, LETTERS.length);
+  state.bestStreets = state.top.slice(0, 2);
+  for (const st of state.top) lookUpName(st); // real names for lettered streets that OpenStreetMap leaves unnamed
   if (!dest) {
     $("picks").innerHTML = `<article class="card pick none"><h3>Where are you going?</h3><p class="sub">Pick a place above or search anywhere in Amman.</p></article>`;
   } else if (!$("rank").checked) {
     $("picks").innerHTML = busyCard(dest, hour) + `<article class="card pick none"><h3>Suggestions are off</h3><p class="sub">Choose from the map</p></article>`;
   } else {
-    // Checked PSUT streets first (they have counts), then the nearest car parks.
-    // Counted PSUT streets first, then the estimated best streets, then the nearest car park.
-    const streetPicks = ranked.length ? ranked.slice(0, 2).map((a, n) => pickCard(a, n ? "If it is full" : `Best street at <b>${fmtTime(m)}</b>`, !n))
-      : state.bestStreets.map((st, n) => streetCard(st, n ? "If it is full" : `Best street to try at <b>${fmtTime(m)}</b>`, !n));
+    // The best two streets, then the nearest car park.
+    const streetPicks = state.bestStreets.map((st, n) => streetCard(st, n ? "If it is full" : `Best street to try at <b>${fmtTime(m)}</b>`, !n));
     const cards = [...streetPicks, ...lots.slice(0, 1).map((l) => lotCard(l, streetPicks.length ? "Or a car park" : "Nearest car park", !streetPicks.length))];
     $("picks").innerHTML = busyCard(dest, hour) + (cards.join("") || (state.area
       ? `<article class="card pick none"><h3>Nothing parkable within ${limit} min</h3><p class="sub">Allow a longer walk.</p></article>` : ""));
   }
 
-  const near = all.filter((a) => a.walk <= 15);
-  $("streetsH").hidden = $("rows").hidden = !near.length;
-  const order = [...near].sort((a, b) => b.score - a.score || a.walk - b.walk);
-  $("rows").innerHTML = order.map((a) => `<li><button class="row ${state.focus === a.s.id ? "on" : ""}" data-focus="${a.s.id}">
-    <span class="tag ${a.cls}${a.s.verified ? "" : " unv"}">${a.s.id}</span>
-    <span class="rtxt"><b>${a.s.name}</b> <small>· ${a.s.side}</small>
-      <span class="st ${a.cls}">${a.s.verified ? `${LOOK[a.cls].icon}${a.status}` : "Unverified, not suggested"}</span>
-      ${flags(a)}</span>
-    <span class="rnum"><b>${a.p === null ? "–" : Math.round(a.p * 100) + "%"}</b><small>${a.walk} min walk</small></span></button></li>`).join("");
-  drawMap(all, ranked, dest, lots);
+  // The lettered list under the map: every top street, same letters as the pins.
+  $("streetsH").textContent = dest ? `Streets near ${dest.name}` : "";
+  $("streetsH").hidden = $("rows").hidden = !state.top.length;
+  $("rows").innerHTML = state.top.map((st, i) => `<li><button class="row ${state.focus === st.id ? "on" : ""}" data-st="${st.id}">
+    <span class="tag ${st.c}">${LETTERS[i]}</span>
+    <span class="rtxt"><b>${streetName(st)}</b> <small>· ${Math.round(st.len)} m stretch, about ${st.cap} spaces</small>
+      <span class="st ${st.c}">${LOOK[st.c].icon}${LOOK[st.c].word}${st.cls === CHECK ? " · limited parking" : ""}</span></span>
+    <span class="rnum"><b>${Math.round(st.p * 100)}%</b><small>${st.walk} min walk</small></span></button></li>`).join("");
+  drawMap(dest, lots);
   syncGoogle();
 }
 
@@ -462,10 +447,7 @@ $("area").textContent = "Parking across Amman";
 $("minus").innerHTML = ICON.minus; $("plus").innerHTML = ICON.plus;
 { const now = new Date(); state.t = now.getHours() * 60 + now.getMinutes(); }
 $("dest").innerHTML = DESTS.map((d) => `<button type="button" data-v="${d.id}">${d.name}</button>`).join("");
-const ev = P.evaluation;
-$("meta").textContent = `PSUT streets: curb audit ${P.config.audit_date}, forecast from ${P.observation_days} days of ${P.forecast_source} counts.` +
-  (ev ? ` Tested on ${ev.held_out_day}: off by ${ev.model_mae_free} spaces on average (a simple time-of-day average: ${ev.baseline_mae_free}).` : "") +
-  " Car parks, main roads and nearby places © OpenStreetMap contributors." +
+$("meta").textContent = "Streets, car parks and nearby places © OpenStreetMap contributors. Signs from Mapillary street photos." +
   (TT ? " Live traffic and drive times © TomTom." : " Drive times are estimates with typical rush hours.");
 $("report").innerHTML = P.config.report_url
   ? `Something changed on the street? <a href="${P.config.report_url}">Report it</a>.`
@@ -575,8 +557,8 @@ $("plus").addEventListener("click", () => stepTime(5));
 $("time").addEventListener("input", () => { const v = $("time").value; if (v) { state.t = mins(v); render(); } });
 $("rank").addEventListener("change", render);
 document.addEventListener("click", (e) => {
-  const f = e.target.closest("[data-focus]"), p = e.target.closest("[data-pt]");
-  if (f) focusSeg(f.dataset.focus);
+  const st = e.target.closest("[data-st]"), p = e.target.closest("[data-pt]");
+  if (st) { const x = state.streetsNow.find((y) => y.id === st.dataset.st); if (x) focusStretch(x); }
   if (p) focusPt(...p.dataset.pt.split(",").map(Number));
 });
 // Second view: Google's own embedded map (the free, keyless embed Google offers under Share > Embed a map), centred on the destination.
