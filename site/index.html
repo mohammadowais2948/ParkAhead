@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#001871">
 <title>ParkAhead Amman</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <header class="top">
@@ -20,18 +20,25 @@
     <section class="card controls" aria-label="Your trip">
       <div class="field">
         <span class="label" id="destLbl">Where are you going?</span>
-        <div class="seg-btns" id="dest" role="group" aria-labelledby="destLbl"></div>
+        <div class="chips" id="dest" role="group" aria-labelledby="destLbl"></div>
+        <form id="search" class="search" role="search">
+          <input id="q" type="search" placeholder="Or search any place in Amman" aria-label="Search a destination" autocomplete="off">
+          <button class="btn ghost" type="submit">Search</button>
+        </form>
+        <p id="destNote" class="hint" aria-live="polite" hidden></p>
       </div>
 
       <div class="field">
         <span class="label" id="timeLbl">When will you arrive?</span>
+        <button type="button" id="eta" class="btn ghost eta"></button>
+        <p id="etaNote" class="hint" aria-live="polite" hidden></p>
         <div class="time-row">
           <button class="step" id="minus" aria-label="15 minutes earlier">−</button>
           <output id="timeOut" aria-live="polite"></output>
           <button class="step" id="plus" aria-label="15 minutes later">+</button>
         </div>
-        <input id="time" type="range" min="0" max="12" step="1" value="7" aria-labelledby="timeLbl">
-        <div class="ticks" aria-hidden="true"><span>4 pm</span><span>5 pm</span><span>6 pm</span><span>7 pm</span></div>
+        <input id="time" type="range" min="0" max="71" step="1" value="47" aria-labelledby="timeLbl">
+        <div class="ticks" aria-hidden="true"><span>6 am</span><span>noon</span><span>6 pm</span><span>midnight</span></div>
       </div>
 
       <div class="field">
@@ -44,18 +51,46 @@
   </div>
 
   <div class="mapwrap">
+    <div class="views" role="group" aria-label="Map view">
+      <button type="button" data-view="park" aria-pressed="true">Parking map</button>
+      <button type="button" data-view="google" aria-pressed="false">Google Maps</button>
+    </div>
     <div id="map" role="region" aria-label="Map of parking streets"></div>
-    <p id="mapnote" class="mapnote" hidden>Street map not loaded: this page was opened as a file. Double-click <b>start.cmd</b> in the ParkAhead folder instead.</p>
-    <ul class="legend" aria-label="Map key">
-      <li><i class="k good"></i>Likely free</li><li><i class="k mid"></i>Maybe</li>
-      <li><i class="k bad"></i>Likely full</li><li><i class="k off"></i>No parking / too far</li>
-      <li><i class="k unv"></i>Unverified</li>
-    </ul>
+    <iframe id="gmap" title="Google Maps" hidden loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+    <p id="mapnote" class="mapnote" hidden>Street map not loaded: this page was opened as a file. Start it from a local web server instead (see README).</p>
+    <div class="legend" aria-label="Map key">
+      <div class="lg">
+        <h3>Street parking at your arrival time</h3>
+        <ul>
+          <li><i class="k good"></i>Likely free</li><li><i class="k mid"></i>Maybe</li><li><i class="k bad"></i>Likely full</li>
+          <li><i class="k chk"></i>Limited: busy road or narrow alley</li>
+          <li><i class="k off"></i>No parking: main road, roundabout, bridge or a no-parking sign</li>
+          <li><i class="k unv"></i>Unverified (PSUT sample)</li>
+        </ul>
+      </div>
+      <div class="lg">
+        <h3>Markers</h3>
+        <ul>
+          <li><i class="k lotk">P</i>Car park</li><li><i class="k lotk best">P</i>Closest car park to your destination</li>
+          <li><i class="k tagbest">Best</i>Top street to try (orange = our pick)</li>
+          <li><i class="k signk"></i>No-parking sign seen in street photos</li>
+          <li><i class="k destk"></i>Your destination</li><li><i class="k youk"></i>You</li>
+        </ul>
+      </div>
+      <div class="lg" id="trafficKey" hidden>
+        <h3>Live traffic (TomTom, updates every 2 min)</h3>
+        <ul>
+          <li><i class="k tfree"></i>Moving freely</li><li><i class="k tslow"></i>Slow</li><li><i class="k tjam"></i>Jammed</li>
+          <li><i class="k route"></i>Your route</li><li><i class="k jam"></i>Slow stretch on your route</li>
+        </ul>
+        <p class="lg-note">Traffic is the thin tint on every road, under the thicker parking lines. Busy colours near your destination mean more cars looking for the same spaces.</p>
+      </div>
+    </div>
   </div>
 
   <section class="side all">
     <div class="list-head">
-      <h2>All streets</h2>
+      <h2 id="streetsH">Checked streets nearby</h2>
       <label class="switch"><input id="rank" type="checkbox" checked><span>Show suggestions</span></label>
     </div>
     <ul id="rows" class="rows"></ul>
@@ -68,6 +103,8 @@
 
 <script src="vendor/leaflet.js"></script>
 <script src="data.js"></script>
-<script src="app.js"></script>
+<script src="key.js?v=15"></script>
+<script src="amman.js?v=15"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>

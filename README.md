@@ -11,6 +11,7 @@ ELO community-service project (Team SuperNova). A volunteer-checked parking guid
 | AI counter | `tools/count_vehicles.py` | YOLOv8 counts parked vehicles in a recorded clip, inside a polygon drawn around the curb lane. A car only counts if it is still there 1 s later, so passing traffic is ignored. `compare` checks the model's counts against the team's manual counts (mean error, exact-match rate). |
 | Results | `tools/analyze_trips.py` | Before and after table: trips, median search minutes, first-choice success, walk, no-space cases. |
 | Field sheets | `templates/*.csv` | Curb audit, manual counts, search log. |
+| Amman map data | `tools/fetch_osm.py` | One download of every mapped car park, street and shop/office/school/mosque in Greater Amman from OpenStreetMap into `site/amman.js`. The site estimates how hard street parking is at any destination from what is nearby and open at that hour (Friday prayer included), and drive times from free road routing plus Amman rush-hour factors. These are estimates, not live counts. |
 | Pilot layout | `data/segments.json` | Segments as real street lines from OpenStreetMap around PSUT. Each has legal hours, capacity, access flags, audit date and report link. **The street lines are real, but the rules, capacities and the two destination points are SAMPLES.** Walking minutes are estimated as a straight line × 1.3. |
 
 ## Run
@@ -19,6 +20,8 @@ ELO community-service project (Team SuperNova). A volunteer-checked parking guid
 python tools/forecast.py --simulate     # demo data, labelled SIMULATED on the site
 python tools/forecast.py                # real data from data/observations.csv
 python -m unittest discover -s tests    # 6 tests
+python tools/fetch_osm.py                # Amman car parks, busy places and every street from OpenStreetMap -> site/amman.js, site/streets/
+python tools/fetch_osm.py --streets-from roads.geojsonseq   # streets from a local Geofabrik export when the servers are down
 start.cmd                               # serves site/ on http://localhost:8765 and opens it
 ```
 

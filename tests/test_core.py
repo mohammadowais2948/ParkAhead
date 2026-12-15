@@ -1,10 +1,23 @@
 import sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-import forecast, analyze_trips, count_vehicles
+import forecast, analyze_trips, count_vehicles, fetch_osm
 
 
 class Core(unittest.TestCase):
+    def test_street_class(self):
+        c = fetch_osm.street_class
+        self.assertEqual(c({"highway": "primary"}), fetch_osm.NO)
+        self.assertEqual(c({"highway": "residential", "junction": "roundabout"}), fetch_osm.NO)
+        self.assertEqual(c({"highway": "tertiary", "bridge": "yes"}), fetch_osm.NO)
+        self.assertEqual(c({"highway": "secondary"}), fetch_osm.CHECK)
+        self.assertEqual(c({"highway": "service", "service": "alley"}), fetch_osm.CHECK)
+        self.assertEqual(c({"highway": "residential"}), fetch_osm.PARK)
+        self.assertEqual(c({"highway": "residential", "parking:both": "no"}), fetch_osm.NO)
+        self.assertEqual(c({"highway": "primary", "parking:right": "lane", "parking:left": "no"}), fetch_osm.PARK)
+        self.assertIsNone(c({"highway": "service", "service": "driveway"}))
+        self.assertIsNone(c({"highway": "residential", "access": "private"}))
+
     def test_slot(self):
         self.assertEqual(forecast.slot_of("17:29"), "17:15")
 

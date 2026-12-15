@@ -1,3 +1,5 @@
 *.pt
 clips/
 __pycache__/
+site/key.js
+tools/.osm_cache/
