@@ -92,6 +92,31 @@ async function cellRows(a, b) {
   return CELLS.get(key);
 }
 // Car parks within 900 m, busy places within 400 m, and every street with a point within 500 m.
+// Cut a street line into stretches of about `target` metres (equal lengths, at least one), so each part of a long
+// street gets its own colour, signs, spaces and chance. Returns [{ path, ends }] where ends lists the real street
+// ends (junctions) inside that stretch, which need a clear corner.
+const STRETCH_M = 50;
+function splitPath(path, target = STRETCH_M) {
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + metres(path[i - 1], path[i]));
+  const total = cum[cum.length - 1], n = Math.max(1, Math.round(total / target)), step = total / n;
+  const at = (s) => {
+    let i = 1;
+    while (i < cum.length - 1 && cum[i] < s) i++;
+    const f = cum[i] > cum[i - 1] ? (s - cum[i - 1]) / (cum[i] - cum[i - 1]) : 0, a = path[i - 1], b = path[i];
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  };
+  return Array.from({ length: n }, (_, k) => {
+    const s0 = k * step, s1 = (k + 1) * step;
+    const pts = [at(s0), ...path.filter((_, i) => cum[i] > s0 && cum[i] < s1), at(s1)];
+    return { path: pts, len: step, ends: [...(k === 0 ? [path[0]] : []), ...(k === n - 1 ? [path[path.length - 1]] : [])] };
+  });
+}
+console.assert((() => {
+  const parts = splitPath([[31.95, 35.9], [31.95, 35.90127]]); // ~120 m straight street
+  return parts.length === 2 && Math.abs(parts[0].len - 60) < 1 && parts[0].ends.length === 1 && parts[1].ends.length === 1;
+})(), "splitPath");
+
 async function loadArea(d) {
   const near = (pt, m) => metres(pt, [d.lat, d.lng]) <= m, c = A.cell, keys = [];
   for (let a = Math.floor((d.lat - 0.006) / c); a <= Math.floor((d.lat + 0.006) / c); a++)
@@ -103,9 +128,13 @@ async function loadArea(d) {
       seen.add(id);
       const path = [];
       for (let i = 0; i < flat.length; i += 2) path.push([flat[i], flat[i + 1]]);
-      if (!path.some((p) => near(p, 500))) continue;
-      const at = path.reduce((x, p) => (metres(p, [d.lat, d.lng]) < metres(x, [d.lat, d.lng]) ? p : x));
-      streets.push({ id, cls, name, path, at, walk: walkTo(at, d), mid: path[Math.floor(path.length / 2)] });
+      if (path.length < 2 || !path.some((p) => near(p, 600))) continue;
+      splitPath(path).forEach((part, k) => {
+        if (!part.path.some((p) => near(p, 500))) return;
+        const at = part.path.reduce((x, p) => (metres(p, [d.lat, d.lng]) < metres(x, [d.lat, d.lng]) ? p : x));
+        const mid = part.path[Math.floor(part.path.length / 2)];
+        streets.push({ id: `${id}-${k}`, way: id, cls, name, path: part.path, len: part.len, ends: part.ends, at, walk: walkTo(at, d), mid });
+      });
     }
   }
   const signs = await signsNear(d).catch(() => null); // null = Mapillary unreachable
@@ -146,17 +175,17 @@ function lineDist(p, path) {
   return path.length === 1 ? metres(p, path[0]) : best;
 }
 // A parking sign makes the nearest street line within 20 m parkable. A no-parking sign is applied safely: every street
-// line within 20 m of it (at a corner we can't tell which street it is for), plus the other pieces of those streets
-// within 150 m (OpenStreetMap splits one street into several pieces). Parking signs go first so no-parking wins.
-const SIGN_M = 20, SIGN_REACH_M = 150;
+// line within 20 m of it (at a corner we can't tell which street it is for), plus that street's stretches within 60 m
+// on either side. The rest of a long street keeps its own rule. Parking signs go first so no-parking wins.
+const SIGN_M = 20, SIGN_REACH_M = 60;
 function applySigns(streets, signs) {
   for (const sg of [...signs].sort((a, b) => (a.kind === "no") - (b.kind === "no"))) {
     const near = streets.map((st) => [st, lineDist(sg.at, st.path)]).filter(([, m]) => m <= SIGN_M).sort((x, y) => x[1] - y[1]);
     if (!near.length) continue;
     let covered = [near[0][0]];
     if (sg.kind === "no") {
-      const hits = near.map(([st]) => st), names = new Set(hits.map((st) => st.name).filter(Boolean));
-      covered = streets.filter((st) => hits.includes(st) || (names.has(st.name) && lineDist(sg.at, st.path) <= SIGN_REACH_M));
+      const same = (st) => st.name || st.way, hits = near.map(([st]) => st), keys = new Set(hits.map(same));
+      covered = streets.filter((st) => hits.includes(st) || (keys.has(same(st)) && lineDist(sg.at, st.path) <= SIGN_REACH_M));
     }
     for (const st of covered) { st.cls = sg.kind === "no" ? NO : PARK; st.sign = sg.kind; }
   }
@@ -170,11 +199,11 @@ console.assert((() => {
   return a.cls === NO && b.cls === NO && cross.cls === NO && other.cls === PARK;
 })(), "applySigns");
 
-// Share of a street's kerb spaces that are free at this hour: 25% on a quiet street, down to 1% next to many busy places.
+// Share of a stretch's kerb spaces that are free at this hour: 25% when quiet, down to 1% with many busy places within 100 m.
 // shortcut: a rule of thumb from road type and nearby opening hours, not counts; replace with logged counts per street.
 function freeShare(st, area, hour, day) {
   if (st.cls === NO) return 0;
-  const local = area.pois.reduce((t, p) => t + (metres(p.at, st.mid) <= 150 ? activity(p.k, hour, day) : 0), 0);
+  const local = area.pois.reduce((t, p) => t + (metres(p.at, st.mid) <= 100 ? activity(p.k, hour, day) : 0), 0);
   const f = Math.min(0.25, Math.max(0.01, 0.25 - local / 40 - busyness(area, hour, day).score / 500));
   return st.cls === CHECK ? f * 0.6 : f;
 }
@@ -193,7 +222,7 @@ function capacity(st, d, radius) {
     const a = st.path[i - 1], b = st.path[i];
     if (inR([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])) len += metres(a, b);
   }
-  const corners = [st.path[0], st.path[st.path.length - 1]].filter(inR).length;
+  const corners = (st.ends || [st.path[0], st.path[st.path.length - 1]]).filter(inR).length; // junctions only, not stretch cuts
   return Math.max(0, Math.floor((len * KERB_SHARE - corners * CORNER_M) / CAR_M)) * sides;
 }
 console.assert(capacity({ cls: PARK, path: [[31.95, 35.9], [31.95, 35.90065]] }, [31.95, 35.9], 500) === 2 * 5 // 61 m: (61 x 0.75 - 12) / 6 = 5 a side
@@ -273,7 +302,7 @@ function drawMap(all, ranked, dest, lots) {
     const best = st === state.bestStreets?.[0], backup = st === state.bestStreets?.[1];
     L.polyline(st.path, { color: LOOK[st.c].color, weight: best || backup ? 8 : st.cls === NO ? 3 : 4, opacity: st.cls === NO ? .55 : .9,
       dashArray: st.cls === NO ? "2 6" : st.cls === CHECK ? "7 6" : null, lineCap: "round" })
-      .bindTooltip(`${st.name || "Unnamed street"}${st.sign ? " (from a street sign)" : ""}: ${st.cls === NO ? "no parking" : `about ${st.cap} spaces, ${st.free || "under 1"} likely free${st.cls === CHECK ? " (limited parking)" : ""}`}`)
+      .bindTooltip(`${st.name || "Unnamed street"}, this ${Math.round(st.len)} m stretch${st.sign ? " (from a street sign)" : ""}: ${st.cls === NO ? "no parking" : `about ${st.cap} spaces, ${st.free || "under 1"} likely free, ${st.walk} min walk${st.cls === CHECK ? " (limited parking)" : ""}`}`)
       .on("click", () => focusPt(...st.at)).addTo(layer);
     if (best || backup) L.marker(st.at, { icon: L.divIcon({ className: `pin ${st.c}${best ? " is-best" : ""}`, html: `${LOOK[st.c].icon}<em>${best ? "Best" : "Backup"}</em>`, iconSize: null }),
       keyboard: false, zIndexOffset: 1000 }).on("click", () => focusPt(...st.at)).addTo(layer);
@@ -327,9 +356,10 @@ function streetCard(st, label, main) {
   const name = st.name || "Unnamed street";
   return `<article class="card pick ${main ? "main" : "alt"}">
     <p class="kicker">${label}</p>
-    <h3><span class="tag ${st.c}">${LOOK[st.c].icon}</span><span>${name}<small>${st.sign === "yes" ? "Parking sign on this street" : st.cls === CHECK ? "Busy or narrow street, parking is limited" : "No no-parking sign found here"}</small></span></h3>
+    <h3><span class="tag ${st.c}">${LOOK[st.c].icon}</span><span>${name}<small>The ${Math.round(st.len)} m stretch marked ${main ? "Best" : "Backup"} on the map.
+      ${st.sign === "yes" ? "Parking sign here." : st.cls === CHECK ? "Busy or narrow, parking is limited." : "No no-parking sign found here."}</small></span></h3>
     <div class="facts">
-      <div><span class="pill ${st.c}">${LOOK[st.c].icon}${LOOK[st.c].word}</span>${meter({ cls: st.c, p: st.p })}<small>Room for about ${st.cap} cars within your walk, about ${st.free || "under 1"} likely free. ${Math.round(st.p * 100)}% chance you find a space here.</small></div>
+      <div><span class="pill ${st.c}">${LOOK[st.c].icon}${LOOK[st.c].word}</span>${meter({ cls: st.c, p: st.p })}<small>Room for about ${st.cap} cars on this stretch, about ${st.free || "under 1"} likely free. ${Math.round(st.p * 100)}% chance you find a space here.</small></div>
       <div class="walk"><b>${st.walk}</b><small>min walk</small></div>
     </div>
     <div class="actions"><a class="btn" href="${gmaps(...st.at)}" target="_blank" rel="noopener">${ICON.nav}Open in Google Maps</a>
@@ -395,11 +425,11 @@ function render() {
   });
   // Best parkable streets within the walk: chance first, each walking minute costs 3 points; one card per street name.
   const names = new Set();
-  // Chance first, each walking minute costs 3 points, each likely-free space adds 1 (up to 10): a long street beats a stub.
+  // Chance first, each walking minute costs 3 points, each likely-free space adds 1 (up to 10).
   const rank = (st) => st.p - 0.03 * st.walk + 0.01 * Math.min(st.free, 10);
   state.bestStreets = state.streetsNow.filter((st) => st.cls !== NO && st.walk <= limit && st.cap > 0)
     .sort((a, b) => rank(b) - rank(a))
-    .filter((st) => { const k = st.name || st.id; if (names.has(k)) return false; names.add(k); return true; }).slice(0, 2);
+    .filter((st) => { const k = st.name || st.way; if (names.has(k)) return false; names.add(k); return true; }).slice(0, 2); // best stretch of each street
   if (!dest) {
     $("picks").innerHTML = `<article class="card pick none"><h3>Where are you going?</h3><p class="sub">Pick a place above or search anywhere in Amman.</p></article>`;
   } else if (!$("rank").checked) {
