@@ -1,0 +1,3 @@
+trip_id,group,date,driver_code,arrival_window,entered_area,parked_at,found,first_choice_success,walk_min,observer,notes
+1,before,2026-11-01,D01,16:30-17:00,16:41,16:49,yes,na,4,observer1,
+2,map_ranked,2026-11-08,D01,16:30-17:00,16:40,16:43,yes,yes,3,observer1,

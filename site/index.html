@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>ParkAhead Amman</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">P</span>
+    <div><h1>ParkAhead</h1><p id="area"></p></div>
+  </div></header>
+
+<div class="layout">
+  <div class="side">
+    <section class="card controls" aria-label="Your trip">
+      <div class="field">
+        <span class="label" id="destLbl">Where are you going?</span>
+        <div class="seg-btns" id="dest" role="group" aria-labelledby="destLbl"></div>
+      </div>
+
+      <div class="field">
+        <span class="label" id="timeLbl">When will you arrive?</span>
+        <div class="time-row">
+          <button class="step" id="minus" aria-label="15 minutes earlier">−</button>
+          <output id="timeOut" aria-live="polite"></output>
+          <button class="step" id="plus" aria-label="15 minutes later">+</button>
+        </div>
+        <input id="time" type="range" min="0" max="12" step="1" value="7" aria-labelledby="timeLbl">
+        <div class="ticks" aria-hidden="true"><span>4 pm</span><span>5 pm</span><span>6 pm</span><span>7 pm</span></div>
+      </div>
+
+      <div class="field">
+        <span class="label" id="walkLbl">How far can you walk?</span>
+        <div class="seg-btns" id="walk" role="group" aria-labelledby="walkLbl"></div>
+      </div>
+    </section>
+
+    <section id="picks" class="picks" aria-live="polite"></section>
+  </div>
+
+  <div class="mapwrap">
+    <div id="map" role="region" aria-label="Map of parking streets"></div>
+    <p id="mapnote" class="mapnote" hidden>Street map not loaded: this page was opened as a file. Double-click <b>start.cmd</b> in the ParkAhead folder instead.</p>
+    <ul class="legend" aria-label="Map key">
+      <li><i class="k good"></i>Likely free</li><li><i class="k mid"></i>Maybe</li>
+      <li><i class="k bad"></i>Likely full</li><li><i class="k off"></i>No parking / too far</li>
+      <li><i class="k unv"></i>Unverified</li>
+    </ul>
+  </div>
+
+  <section class="side all">
+    <div class="list-head">
+      <h2>All streets</h2>
+      <label class="switch"><input id="rank" type="checkbox" checked><span>Show suggestions</span></label>
+    </div>
+    <ul id="rows" class="rows"></ul>
+    <footer>
+      <p id="meta"></p>
+      <p id="report"></p>
+    </footer>
+  </section>
+</div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
