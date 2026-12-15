@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#001871">
 <title>ParkAhead Amman</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=17">
+<link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
 <header class="top">
@@ -33,17 +33,20 @@
         <button type="button" id="eta" class="btn ghost eta"></button>
         <p id="etaNote" class="hint" aria-live="polite" hidden></p>
         <div class="time-row">
-          <button class="step" id="minus" aria-label="15 minutes earlier">−</button>
-          <output id="timeOut" aria-live="polite"></output>
-          <button class="step" id="plus" aria-label="15 minutes later">+</button>
+          <button class="step" id="minus" aria-label="5 minutes earlier">−</button>
+          <input id="time" type="time" step="60" required aria-labelledby="timeLbl">
+          <button class="step" id="plus" aria-label="5 minutes later">+</button>
         </div>
-        <input id="time" type="range" min="0" max="71" step="1" value="47" aria-labelledby="timeLbl">
-        <div class="ticks" aria-hidden="true"><span>6 am</span><span>noon</span><span>6 pm</span><span>midnight</span></div>
+        <p class="hint">Tap the time to type any hour and minute.</p>
       </div>
 
       <div class="field">
         <span class="label" id="walkLbl">How far can you walk?</span>
-        <div class="seg-btns" id="walk" role="group" aria-labelledby="walkLbl"></div>
+        <div class="walk-row">
+          <input id="walk" type="range" min="1" max="10" step="1" value="5" aria-labelledby="walkLbl">
+          <output id="walkOut" for="walk"></output>
+        </div>
+        <div class="ticks" aria-hidden="true"><span>1 min</span><span>5</span><span>10 min</span></div>
       </div>
     </section>
 
@@ -103,8 +106,8 @@
 
 <script src="vendor/leaflet.js"></script>
 <script src="data.js"></script>
-<script src="key.js?v=17"></script>
-<script src="amman.js?v=17"></script>
-<script src="app.js?v=17"></script>
+<script src="key.js?v=19"></script>
+<script src="amman.js?v=19"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>

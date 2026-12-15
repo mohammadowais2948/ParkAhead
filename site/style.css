@@ -42,7 +42,11 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
 .seg-btns button:hover { color: var(--ink); }
 .seg-btns button[aria-pressed="true"] { background: var(--card); color: var(--accent-ink); box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 0 0 1px var(--line); }
 .time-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.time-row output { font-size: 32px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.time-row input[type=time] { flex: 1; min-width: 0; text-align: center; font-size: 28px; font-weight: 500; font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line-2); border-radius: 10px; padding: 4px 8px; min-height: 44px; background: var(--card); color: var(--ink); }
+.walk-row { display: flex; align-items: center; gap: 12px; }
+.walk-row input { flex: 1; margin: 0; }
+.walk-row output { min-width: 56px; text-align: right; font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .time-row output small { font-size: 15px; color: var(--ink-3); letter-spacing: 0; }
 .step { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--card);
   color: var(--ink); cursor: pointer; transition: background-color .15s var(--ease); }

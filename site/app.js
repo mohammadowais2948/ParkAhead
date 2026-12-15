@@ -2,8 +2,6 @@ const P = window.PARK;
 const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, "0");
 // Every 15 minutes from 6 a.m. to 11:45 p.m. The PSUT street forecast only has 4–7 p.m.; other times show "No data yet" there.
-const SLOTS = Array.from({ length: 72 }, (_, i) => `${pad(6 + Math.floor(i / 4))}:${pad((i % 4) * 15)}`);
-const WALKS = [3, 5, 8, 12];
 const AMMAN = [31.955, 35.89];
 // Quick picks across Amman (coordinates from OpenStreetMap). PSUT's two come from data.js.
 const PLACES = [
@@ -36,15 +34,11 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 // dest: chosen place { name, lat, lng } or null; area: OpenStreetMap data around it; origin: the driver's last known position.
 const state = { dest: null, area: null, origin: null, day: new Date().getDay(), walk: 5, focus: null };
 const mins = (t) => +t.slice(0, 2) * 60 + +t.slice(3);
-const fmtSlot = (t) => { const h = +t.slice(0, 2); return `${(h + 11) % 12 + 1}:${t.slice(3)} ${h < 12 ? "a.m." : "p.m."}`; };
-
-// Nearest slot to an arrival Date; outside = the arrival is before 6 a.m. or after midnight.
-function slotFor(date) {
-  const raw = Math.round((date.getHours() * 60 + date.getMinutes() - mins(SLOTS[0])) / 15);
-  return { idx: Math.min(SLOTS.length - 1, Math.max(0, raw)), outside: raw < 0 || raw >= SLOTS.length };
-}
-console.assert(SLOTS[slotFor(new Date(2026, 0, 1, 17, 38)).idx] === "17:45" && !slotFor(new Date(2026, 0, 1, 17, 38)).outside, "slotFor 17:38");
-console.assert(slotFor(new Date(2026, 0, 1, 3, 0)).outside && slotFor(new Date(2026, 0, 1, 3, 0)).idx === 0, "slotFor clamp");
+// Arrival time is minutes after midnight (0–1439). The PSUT forecast is stored per 15 minutes, so look up the nearest.
+const hhmm = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
+const fmtTime = (m) => { const h = Math.floor(m / 60) % 24; return `${(h + 11) % 12 + 1}:${pad(m % 60)} ${h < 12 ? "a.m." : "p.m."}`; };
+const slotKey = (m) => hhmm((Math.round(m / 15) * 15) % 1440);
+console.assert(slotKey(17 * 60 + 38) === "17:45" && slotKey(23 * 60 + 55) === "00:00" && fmtTime(17 * 60 + 38) === "5:38 p.m.", "time helpers");
 
 function metres([a, b], [c, d]) {
   const r = Math.PI / 180, x = (d - b) * r * Math.cos(((a + c) / 2) * r), y = (c - a) * r;
@@ -207,10 +201,10 @@ console.assert(capacity({ cls: PARK, path: [[31.95, 35.9], [31.95, 35.90065]] },
   && capacity({ cls: NO, path: [[31.95, 35.9], [31.95, 35.91]] }, [31.95, 35.9], 500) === 0, "capacity");
 const chanceCls = (p) => (p === null ? "off" : p >= 0.6 ? "good" : p >= 0.3 ? "mid" : "bad");
 
-function assess(s, slot, dest, limit) {
+function assess(s, m, dest, limit) {
   const walk = walkMin(s, dest);
-  const legal = s.legal.some(([a, b]) => mins(slot) >= mins(a) && mins(slot) < mins(b));
-  const f = (P.forecast[s.id] || {})[slot];
+  const legal = s.legal.some(([a, b]) => m >= mins(a) && m < mins(b));
+  const f = (P.forecast[s.id] || {})[slotKey(m)];
   const p = f ? f.p_free : null;
   let status, cls;
   if (!legal) { status = "No parking at this time"; cls = "off"; }
@@ -368,13 +362,13 @@ function signLine() {
   return `<p class="flow">${ICON.alert}${no} no-parking and ${yes} parking sign${yes === 1 ? "" : "s"} found in street photos around here and applied to the streets.
     Streets without a sign follow the road type.</p>`;
 }
-function busyCard(dest, slot, hour) {
+function busyCard(dest, hour) {
   if (!A.lots.length) return `<article class="card pick none"><p class="kicker">${dest.name}</p><h3>Amman map data missing</h3><p class="sub">Run tools/fetch_osm.py to make site/amman.js.</p></article>`;
   if (!state.area) return `<article class="card pick none"><p class="kicker">${dest.name}</p><h3>Loading the streets around here…</h3></article>`;
   const b = busyness(state.area, hour, state.day), open = state.area.pois.filter((p) => p.close && activity(p.k, hour, state.day) > 0.3).length;
   const prayer = state.day === 5 && hour >= 11.5 && hour < 13.5 && state.area.pois.some((p) => p.close && p.k === "worship");
   return `<article class="card pick busy">
-    <p class="kicker">Street parking near <b>${dest.name}</b>, ${DAYS[state.day]} ${fmtSlot(slot)}</p>
+    <p class="kicker">Street parking near <b>${dest.name}</b>, ${DAYS[state.day]} ${fmtTime(state.t)}</p>
     <h3><span class="pill ${b.cls}">${ICON[b.cls]}${b.word}</span></h3>
     <p class="sub">${open} shops, offices and other places nearby are usually busy at this time.${prayer ? " Friday prayer at a nearby mosque fills the streets." : ""}
       ${state.streetsNow.some((x) => x.cls === NO) ? "Grey dotted streets are no-parking: main roads, roundabouts, bridges and streets with a no-parking sign." : ""}</p>
@@ -384,13 +378,12 @@ function busyCard(dest, slot, hour) {
 }
 
 function render() {
-  const i = +$("time").value, slot = SLOTS[i], hour = mins(slot) / 60, dest = state.dest, limit = state.walk;
-  $("timeOut").innerHTML = `${fmtSlot(slot).replace(/ (.+)$/, " <small>$1</small>")}`;
-  $("minus").disabled = i === 0; $("plus").disabled = i === SLOTS.length - 1;
+  const m = state.t, hour = m / 60, dest = state.dest, limit = state.walk;
+  if ($("time").value !== hhmm(m)) $("time").value = hhmm(m);
+  $("walkOut").textContent = `${limit} min`;
   for (const b of document.querySelectorAll("#dest button")) b.setAttribute("aria-pressed", dest?.id === b.dataset.v);
-  for (const b of document.querySelectorAll("#walk button")) b.setAttribute("aria-pressed", +b.dataset.v === limit);
 
-  const all = dest ? P.segments.map((s) => assess(s, slot, dest, limit)) : [];
+  const all = dest ? P.segments.map((s) => assess(s, m, dest, limit)) : [];
   const ranked = all.filter((a) => a.usable && a.p > 0).sort((a, b) => b.score - a.score);
   const lots = (state.area?.lots || []).filter((l) => l.walk <= limit);
   // Only the part of each street within your walking limit counts (walking speed over the 1.3 detour factor).
@@ -410,14 +403,14 @@ function render() {
   if (!dest) {
     $("picks").innerHTML = `<article class="card pick none"><h3>Where are you going?</h3><p class="sub">Pick a place above or search anywhere in Amman.</p></article>`;
   } else if (!$("rank").checked) {
-    $("picks").innerHTML = busyCard(dest, slot, hour) + `<article class="card pick none"><h3>Suggestions are off</h3><p class="sub">Choose from the map</p></article>`;
+    $("picks").innerHTML = busyCard(dest, hour) + `<article class="card pick none"><h3>Suggestions are off</h3><p class="sub">Choose from the map</p></article>`;
   } else {
     // Checked PSUT streets first (they have counts), then the nearest car parks.
     // Counted PSUT streets first, then the estimated best streets, then the nearest car park.
-    const streetPicks = ranked.length ? ranked.slice(0, 2).map((a, n) => pickCard(a, n ? "If it is full" : `Best street at <b>${fmtSlot(slot)}</b>`, !n))
-      : state.bestStreets.map((st, n) => streetCard(st, n ? "If it is full" : `Best street to try at <b>${fmtSlot(slot)}</b>`, !n));
+    const streetPicks = ranked.length ? ranked.slice(0, 2).map((a, n) => pickCard(a, n ? "If it is full" : `Best street at <b>${fmtTime(m)}</b>`, !n))
+      : state.bestStreets.map((st, n) => streetCard(st, n ? "If it is full" : `Best street to try at <b>${fmtTime(m)}</b>`, !n));
     const cards = [...streetPicks, ...lots.slice(0, 1).map((l) => lotCard(l, streetPicks.length ? "Or a car park" : "Nearest car park", !streetPicks.length))];
-    $("picks").innerHTML = busyCard(dest, slot, hour) + (cards.join("") || (state.area
+    $("picks").innerHTML = busyCard(dest, hour) + (cards.join("") || (state.area
       ? `<article class="card pick none"><h3>Nothing parkable within ${limit} min</h3><p class="sub">Allow a longer walk.</p></article>` : ""));
   }
 
@@ -437,10 +430,8 @@ function render() {
 // ---- setup ----
 $("area").textContent = "Parking across Amman";
 $("minus").innerHTML = ICON.minus; $("plus").innerHTML = ICON.plus;
-$("time").max = SLOTS.length - 1;
-$("time").value = slotFor(new Date()).idx;
+{ const now = new Date(); state.t = now.getHours() * 60 + now.getMinutes(); }
 $("dest").innerHTML = DESTS.map((d) => `<button type="button" data-v="${d.id}">${d.name}</button>`).join("");
-$("walk").innerHTML = WALKS.map((w) => `<button type="button" data-v="${w}">${w} min</button>`).join("");
 const ev = P.evaluation;
 $("meta").textContent = `PSUT streets: curb audit ${P.config.audit_date}, forecast from ${P.observation_days} days of ${P.forecast_source} counts.` +
   (ev ? ` Tested on ${ev.held_out_day}: off by ${ev.model_mae_free} spaces on average (a simple time-of-day average: ${ev.baseline_mae_free}).` : "") +
@@ -493,10 +484,8 @@ async function updateEta(fit = true) {
     state.route = route;
     if (fit) map.fitBounds(L.latLngBounds(route.points), { padding: [40, 40] });
     const drive = Math.max(1, Math.round(sec / 60)), arrive = new Date(now.getTime() + sec * 1000);
-    const { idx, outside } = slotFor(arrive);
-    state.day = arrive.getDay(); $("time").value = idx; render();
-    note("etaNote", `About ${drive} min drive ${live ? "in live traffic" : "in usual traffic for now"} (${Math.max(1, Math.round(free / 60))} min on empty roads), so you arrive around ${fmtClock(arrive)}.` +
-      (outside ? ` Showing ${fmtSlot(SLOTS[idx])}, the closest time we cover.` : ""), outside);
+    state.day = arrive.getDay(); state.t = arrive.getHours() * 60 + arrive.getMinutes(); render();
+    note("etaNote", `About ${drive} min drive ${live ? "in live traffic" : "in usual traffic for now"} (${Math.max(1, Math.round(free / 60))} min on empty roads), so you arrive at ${fmtClock(arrive)}.`);
   } catch {
     if (fit) note("etaNote", "Could not get a driving time right now. Set your arrival time below.", true);
   }
@@ -544,10 +533,16 @@ $("dest").addEventListener("click", (e) => {
   $("q").value = ""; note("destNote");
   setDest(DESTS.find((d) => d.id === b.dataset.v));
 });
-$("walk").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { state.walk = +b.dataset.v; render(); } });
-$("minus").addEventListener("click", () => { $("time").value--; render(); });
-$("plus").addEventListener("click", () => { $("time").value++; render(); });
-$("time").addEventListener("input", render);
+$("walk").addEventListener("input", () => { state.walk = +$("walk").value; render(); });
+// Step 5 minutes; crossing midnight moves the day too (it drives weekend and Friday-prayer rules).
+function stepTime(d) {
+  const t = state.t + d;
+  state.day = (state.day + Math.floor(t / 1440) + 7) % 7; state.t = (t + 1440) % 1440; render();
+}
+$("minus").addEventListener("click", () => stepTime(-5));
+$("plus").addEventListener("click", () => stepTime(5));
+// An empty value means the picker is half-typed; keep the last full time until it is complete.
+$("time").addEventListener("input", () => { const v = $("time").value; if (v) { state.t = mins(v); render(); } });
 $("rank").addEventListener("change", render);
 document.addEventListener("click", (e) => {
   const f = e.target.closest("[data-focus]"), p = e.target.closest("[data-pt]");
