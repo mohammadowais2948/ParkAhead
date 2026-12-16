@@ -284,10 +284,8 @@ async function loadArea(d) {
     return best < Infinity ? walkMin(best) : walkTo(p, d);
   };
   describeUnnamed(streets);
-  const signs = await signsP;
-  applySigns(streets, signs || []);
   return {
-    signs, lots: A.lots.filter(([la, ln]) => near([la, ln], 900))
+    signs: undefined, signsP, lots: A.lots.filter(([la, ln]) => near([la, ln], 900))
       .map(([la, ln, name, fee, cap]) => ({ name: name || "Car park", lat: la, lng: ln, fee, cap, walk: lotWalk([la, ln]) }))
       .sort((a, b) => a.walk - b.walk),
     pois: A.pois.filter(([la, ln]) => near([la, ln], 900)).map(([la, ln, k]) => ({ at: [la, ln], k: A.kinds[k], close: near([la, ln], 400) })),
@@ -297,7 +295,13 @@ async function loadArea(d) {
 // Traffic signs that AI found in street-level photos (Mapillary, free token in key.js), within the area around d.
 // Returns [{ at: [lat, lng], kind: "no" | "yes", value }]. Values look like "regulatory--no-parking--g2".
 const MLY = window.MAPILLARY_TOKEN || "";
-async function signsNear(d) {
+const SIGNS = new Map();
+function signsNear(d) {
+  const key = `${d.lat},${d.lng}`;
+  if (!SIGNS.has(key)) SIGNS.set(key, fetchSigns(d).catch((e) => { SIGNS.delete(key); throw e; }));
+  return SIGNS.get(key);
+}
+async function fetchSigns(d) {
   if (!MLY) return [];
   const box = [d.lng - 0.009, d.lat - 0.008, d.lng + 0.009, d.lat + 0.008].map((x) => x.toFixed(5)).join(",");
   const r = await fetch(`https://graph.mapillary.com/map_features?access_token=${encodeURIComponent(MLY)}&fields=id,object_value,geometry&bbox=${box}&limit=2000`);
@@ -487,6 +491,7 @@ function routeLine() {
 function signLine() {
   const sg = state.area.signs;
   if (!MLY) return `<p class="note">Parking rules come from the road type. Add a Mapillary token to read real signs.</p>`;
+  if (sg === undefined) return `<p class="note">Reading street signs from street photos…</p>`;
   if (sg === null) return `<p class="note">Couldn't reach the street-sign service, so rules come from the road type for now.</p>`;
   const no = sg.filter((x) => x.kind === "no").length, yes = sg.length - no;
   return `<p class="flow">${ICON.alert}${no} no-parking and ${yes} parking sign${yes === 1 ? "" : "s"} found in street photos around here and applied to the streets.
@@ -618,7 +623,11 @@ async function setDest(d) {
   showDest(); render();
   if (state.origin) updateEta();
   const area = await loadArea(d);
-  if (state.dest === d) { state.area = area; render(); }
+  if (state.dest !== d) return;
+  state.area = area; render(); // streets show now, by road type; Mapillary signs take several seconds
+  const sg = await area.signsP;
+  area.signs = sg; applySigns(area.streets, sg || []);
+  if (state.area === area) render();
 }
 // Keep the route, its traffic and the arrival time current while a trip is set (TomTom refreshes about every 2 minutes).
 setInterval(() => { if (state.origin && state.dest) updateEta(false); }, 120000);
