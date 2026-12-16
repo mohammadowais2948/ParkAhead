@@ -1,7 +1,7 @@
 const P = window.PARK;
 const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, "0");
-// Every 15 minutes from 6 a.m. to 11:45 p.m. The PSUT street forecast only has 4–7 p.m.; other times show "No data yet" there.
+// Arrival time is any minute of the day; parking is judged at that minute.
 const AMMAN = [31.955, 35.89];
 // Quick picks across Amman (coordinates from OpenStreetMap). PSUT's two come from data.js.
 const PLACES = [
@@ -43,8 +43,12 @@ function metres([a, b], [c, d]) {
   const r = Math.PI / 180, x = (d - b) * r * Math.cos(((a + c) / 2) * r), y = (c - a) * r;
   return 6371000 * Math.hypot(x, y);
 }
-// shortcut: straight line x 1.3 for street detours; replace with walked times from the audit.
-const walkTo = (pt, d) => Math.max(1, Math.round(metres(pt, [d.lat, d.lng]) * 1.3 / P.config.walk_m_per_min));
+// Walking speed: 70 m a minute (4.2 km/h), a little under flat-ground pace because of Amman's hills.
+// Walks are measured along streets, footpaths and stairs (see walkNetwork); a straight line x 1.3 is only the fallback.
+const WALK = 3; // footpaths and stairs (fetch_osm.street_class): used for walking routes only
+const WALK_M_PER_MIN = 70, WALK_MAX_M = 10 * WALK_M_PER_MIN;
+const walkMin = (m) => Math.max(1, Math.round(m / WALK_M_PER_MIN));
+const walkTo = (pt, d) => walkMin(metres(pt, [d.lat, d.lng]) * 1.3);
 
 // ---- traffic and busyness estimates (no live data: opening-hour patterns and Amman's rush hours) ----
 // Jordan's weekend is Friday and Saturday.
@@ -106,7 +110,7 @@ function splitPath(path, target = STRETCH_M) {
   return Array.from({ length: n }, (_, k) => {
     const s0 = k * step, s1 = (k + 1) * step;
     const pts = [at(s0), ...path.filter((_, i) => cum[i] > s0 && cum[i] < s1), at(s1)];
-    return { path: pts, len: step, ends: [...(k === 0 ? [path[0]] : []), ...(k === n - 1 ? [path[path.length - 1]] : [])] };
+    return { path: pts, len: step, s0, s1, ends: [...(k === 0 ? [path[0]] : []), ...(k === n - 1 ? [path[path.length - 1]] : [])] };
   });
 }
 console.assert((() => {
@@ -146,34 +150,147 @@ async function lookUpName(st) {
   } catch { /* keep the side-street description */ }
 }
 
+// Shortest walking distance in metres from the destination to every street corner (node) nearby, along streets,
+// footpaths and stairs (Dijkstra). Ways share a node where they meet, so equal coordinates join them.
+// Returns { dist: Map(nodeKey -> m), nodes: Map(nodeKey -> [lat, lng]) }.
+const nodeKey = (p) => `${p[0].toFixed(5)},${p[1].toFixed(5)}`;
+function walkNetwork(ways, d) {
+  const adj = new Map(), nodes = new Map(), link = (a, b, w) => (adj.get(a) || adj.set(a, []).get(a)).push([b, w]);
+  for (const w of ways) for (let i = 1; i < w.path.length; i++) {
+    const a = nodeKey(w.path[i - 1]), b = nodeKey(w.path[i]), m = metres(w.path[i - 1], w.path[i]);
+    nodes.set(a, w.path[i - 1]); nodes.set(b, w.path[i]); link(a, b, m); link(b, a, m);
+  }
+  // Step from the destination onto the nearest point of a street or footpath (the only straight-line part), then
+  // along that line to its two corners. Jumping straight to any corner nearby would cut through buildings and fences.
+  const D = [d.lat, d.lng], k = 111320, cs = Math.cos(d.lat * Math.PI / 180);
+  // Start from the nearest point on the nearest street (and any other street within 30 m of that, e.g. at a corner),
+  // like a router does. Footpaths are not starts: inside a campus or mall they often join no street.
+  const snaps = [];
+  for (const w of ways) {
+    if (w.cls === WALK) continue;
+    let snap = null;
+    for (let i = 1; i < w.path.length; i++) {
+      const a = w.path[i - 1], b = w.path[i];
+      const ax = (a[1] - D[1]) * k * cs, ay = (a[0] - D[0]) * k, dx = (b[1] - a[1]) * k * cs, dy = (b[0] - a[0]) * k;
+      const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1))), off = Math.hypot(ax + t * dx, ay + t * dy);
+      if (!snap || off < snap.off) snap = { off, a, b, t, len: Math.hypot(dx, dy) };
+    }
+    if (snap) snaps.push(snap);
+  }
+  snaps.sort((x, y) => x.off - y.off);
+  const start = snaps.filter((x) => x.off <= snaps[0].off + 30).slice(0, 4)
+    .flatMap((x) => [[nodeKey(x.a), x.off + x.t * x.len], [nodeKey(x.b), x.off + (1 - x.t) * x.len]]);
+  // Binary min-heap of [metres, nodeKey]: thousands of corners within 1 km.
+  const dist = new Map(), heap = [];
+  const push = (x) => { heap.push(x); for (let i = heap.length - 1, p; i > 0 && heap[p = (i - 1) >> 1][0] > heap[i][0]; i = p) [heap[i], heap[p]] = [heap[p], heap[i]]; };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      for (let i = 0; ;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === i) break;
+        [heap[i], heap[m]] = [heap[m], heap[i]]; i = m;
+      }
+    }
+    return top;
+  };
+  for (const [key, m] of start) push([m, key]);
+  while (heap.length) {
+    const [m, key] = pop();
+    if (dist.has(key) || m > WALK_MAX_M + 200) continue;
+    dist.set(key, m);
+    for (const [k2, w] of adj.get(key) || []) if (!dist.has(k2)) push([m + w, k2]);
+  }
+  return { dist, nodes };
+}
+console.assert((() => {
+  // Destination at one end of an L-shaped street: the far end is 100 m + 100 m away on foot, not the 141 m diagonal.
+  const L1 = [[31.95, 35.9], [31.9509, 35.9]], L2 = [[31.9509, 35.9], [31.9509, 35.90106]];
+  const { dist } = walkNetwork([{ path: L1 }, { path: L2 }], { lat: 31.95, lng: 35.9 });
+  return Math.abs(dist.get(nodeKey(L2[1])) - 200) < 3;
+})(), "walkNetwork");
+
+// The lettered streets get TomTom's real walking route (it knows campus walls and gates the map lacks), once each.
+// The free key allows about 5 requests a second, so routes go one after another, and a refused one (429) is retried.
+const ROUTES = new Map(), PENDING = new Set(); // "lat,lng|stretch id" -> metres walked
+let ttQueue = Promise.resolve();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function routeWalk(st, d) {
+  const key = `${d.lat},${d.lng}|${st.id}`;
+  const apply = (m) => { st.walkM = m; st.walk = walkMin(m); st.routed = true; };
+  if (ROUTES.has(key)) { if (!st.routed) apply(ROUTES.get(key)); return; }
+  if (!TT || PENDING.has(key)) return;
+  PENDING.add(key);
+  ttQueue = ttQueue.then(async () => {
+    try {
+      if (state.dest !== d) return;
+      for (let tries = 0; tries < 3; tries++) {
+        const r = await fetch(`https://api.tomtom.com/routing/1/calculateRoute/${d.lat},${d.lng}:${st.at[0]},${st.at[1]}/json?key=${TT}&travelMode=pedestrian`).catch(() => null);
+        await sleep(250);
+        if (r?.status === 429) { await sleep(1000); continue; }
+        const m = r?.ok && (await r.json()).routes?.[0]?.summary?.lengthInMeters;
+        if (!m) { if (r?.ok) ROUTES.set(key, st.walkM); return; } // no walking route: keep the street-network estimate
+        ROUTES.set(key, m);
+        if (state.dest === d) { apply(m); render(); }
+        return;
+      }
+    } finally { PENDING.delete(key); } // refused or left: asked again on a later render
+  });
+}
+
 async function loadArea(d) {
+  const signsP = signsNear(d).catch(() => null); // start the slow sign request now; null = Mapillary unreachable
   const near = (pt, m) => metres(pt, [d.lat, d.lng]) <= m, c = A.cell, keys = [];
-  for (let a = Math.floor((d.lat - 0.006) / c); a <= Math.floor((d.lat + 0.006) / c); a++)
-    for (let b = Math.floor((d.lng - 0.007) / c); b <= Math.floor((d.lng + 0.007) / c); b++) keys.push([a, b]);
-  const seen = new Set(), streets = [];
+  for (let a = Math.floor((d.lat - 0.009) / c); a <= Math.floor((d.lat + 0.009) / c); a++)
+    for (let b = Math.floor((d.lng - 0.01) / c); b <= Math.floor((d.lng + 0.01) / c); b++) keys.push([a, b]);
+  const seen = new Set(), ways = [];
   for (const rows of await Promise.all(keys.map(([a, b]) => cellRows(a, b)))) {
     for (const [id, cls, name, flat] of rows) {
       if (seen.has(id)) continue;
       seen.add(id);
       const path = [];
       for (let i = 0; i < flat.length; i += 2) path.push([flat[i], flat[i + 1]]);
-      if (path.length < 2 || !path.some((p) => near(p, 600))) continue;
-      splitPath(path).forEach((part, k) => {
-        if (!part.path.some((p) => near(p, 500))) return;
-        const at = part.path.reduce((x, p) => (metres(p, [d.lat, d.lng]) < metres(x, [d.lat, d.lng]) ? p : x));
-        const mid = part.path[Math.floor(part.path.length / 2)];
-        streets.push({ id: `${id}-${k}`, way: id, cls, name, path: part.path, len: part.len, ends: part.ends, at, walk: walkTo(at, d), mid });
-      });
+      if (path.length >= 2 && path.some((p) => near(p, 1000))) ways.push({ id, cls, name, path });
     }
   }
+  // Each stretch's walk: from the best-reached corner of its street, along the street to the stretch.
+  const { dist, nodes } = walkNetwork(ways, d), streets = [];
+  for (const w of ways) {
+    if (w.cls === WALK) continue; // footpaths and stairs only carry walkers
+    const cum = [0];
+    for (let i = 1; i < w.path.length; i++) cum.push(cum[i - 1] + metres(w.path[i - 1], w.path[i]));
+    const reach = w.path.map((p, i) => [dist.get(nodeKey(p)), cum[i], p]).filter(([m]) => m !== undefined);
+    if (!reach.length) continue;
+    splitPath(w.path).forEach((part, k) => {
+      let best = Infinity, at = part.path[0];
+      for (const [m, s, p] of reach) {
+        const off = Math.max(0, part.s0 - s, s - part.s1), total = m + off;
+        if (total < best) { best = total; at = s < part.s0 ? part.path[0] : s > part.s1 ? part.path[part.path.length - 1] : p; }
+      }
+      if (best > WALK_MAX_M) return;
+      const mid = part.path[Math.floor(part.path.length / 2)];
+      streets.push({ id: `${w.id}-${k}`, way: w.id, cls: w.cls, name: w.name, path: part.path, len: part.len, ends: part.ends,
+        at, walkM: Math.round(best), walk: walkMin(best), mid });
+    });
+  }
+  // Car parks: walk to the nearest reached street corner within 80 m, else the straight-line fallback.
+  const lotWalk = (p) => {
+    let best = Infinity;
+    for (const [k, m] of dist) { const x = metres(nodes.get(k), p); if (x <= 80 && m + x < best) best = m + x; }
+    return best < Infinity ? walkMin(best) : walkTo(p, d);
+  };
   describeUnnamed(streets);
-  const signs = await signsNear(d).catch(() => null); // null = Mapillary unreachable
+  const signs = await signsP;
   applySigns(streets, signs || []);
   return {
     signs, lots: A.lots.filter(([la, ln]) => near([la, ln], 900))
-      .map(([la, ln, name, fee, cap]) => ({ name: name || "Car park", lat: la, lng: ln, fee, cap, walk: walkTo([la, ln], d) }))
+      .map(([la, ln, name, fee, cap]) => ({ name: name || "Car park", lat: la, lng: ln, fee, cap, walk: lotWalk([la, ln]) }))
       .sort((a, b) => a.walk - b.walk),
-    pois: A.pois.filter(([la, ln]) => near([la, ln], 550)).map(([la, ln, k]) => ({ at: [la, ln], k: A.kinds[k], close: near([la, ln], 400) })),
+    pois: A.pois.filter(([la, ln]) => near([la, ln], 900)).map(([la, ln, k]) => ({ at: [la, ln], k: A.kinds[k], close: near([la, ln], 400) })),
     streets,
   };
 }
@@ -182,7 +299,7 @@ async function loadArea(d) {
 const MLY = window.MAPILLARY_TOKEN || "";
 async function signsNear(d) {
   if (!MLY) return [];
-  const box = [d.lng - 0.007, d.lat - 0.006, d.lng + 0.007, d.lat + 0.006].map((x) => x.toFixed(5)).join(",");
+  const box = [d.lng - 0.009, d.lat - 0.008, d.lng + 0.009, d.lat + 0.008].map((x) => x.toFixed(5)).join(",");
   const r = await fetch(`https://graph.mapillary.com/map_features?access_token=${encodeURIComponent(MLY)}&fields=id,object_value,geometry&bbox=${box}&limit=2000`);
   if (!r.ok) throw new Error("mapillary " + r.status);
   return ((await r.json()).data || []).flatMap((f) => {
@@ -240,24 +357,18 @@ function freeShare(st, area, hour, day) {
 // Chance that at least one of n spaces is free when each is free with share f.
 const anyFree = (f, n) => (n > 0 ? 1 - (1 - f) ** n : 0);
 console.assert(Math.abs(anyFree(0.01, 50) - 0.395) < 0.01 && anyFree(0.2, 0) === 0, "anyFree");
-// How many cars fit along the part of a street within walking range (radius m of the destination d): its length there,
-// minus a clear corner at each street end, 6 m per parallel space (5 m average car + 1 m to get in and out),
-// on both sides of a normal street and one side of a busy road or alley.
+// How many cars fit along a stretch: its length, minus a clear corner where it meets a junction, 6 m per parallel
+// space (5 m average car + 1 m to get in and out), on both sides of a normal street and one side of a busy road or alley.
 // KERB_SHARE: driveways and building entrances (not on the map) take about a quarter of an Amman kerb.
 const CAR_M = 6, CORNER_M = 6, KERB_SHARE = 0.75;
-function capacity(st, d, radius) {
-  const sides = st.cls === NO ? 0 : st.cls === CHECK ? 1 : 2, inR = (p) => metres(p, d) <= radius;
-  let len = 0;
-  for (let i = 1; i < st.path.length; i++) {
-    const a = st.path[i - 1], b = st.path[i];
-    if (inR([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])) len += metres(a, b);
-  }
-  const corners = (st.ends || [st.path[0], st.path[st.path.length - 1]]).filter(inR).length; // junctions only, not stretch cuts
-  return Math.max(0, Math.floor((len * KERB_SHARE - corners * CORNER_M) / CAR_M)) * sides;
+function capacity(st) {
+  const sides = st.cls === NO ? 0 : st.cls === CHECK ? 1 : 2;
+  const corners = (st.ends || [st.path[0], st.path[st.path.length - 1]]).length; // junctions only, not stretch cuts
+  return Math.max(0, Math.floor(((st.len ?? metres(st.path[0], st.path[st.path.length - 1])) * KERB_SHARE - corners * CORNER_M) / CAR_M)) * sides;
 }
-console.assert(capacity({ cls: PARK, path: [[31.95, 35.9], [31.95, 35.90065]] }, [31.95, 35.9], 500) === 2 * 5 // 61 m: (61 x 0.75 - 12) / 6 = 5 a side
-  && capacity({ cls: PARK, path: [[31.95, 35.9], [31.95, 35.90065]] }, [31.95, 35.95], 500) === 0 // out of walking range
-  && capacity({ cls: NO, path: [[31.95, 35.9], [31.95, 35.91]] }, [31.95, 35.9], 500) === 0, "capacity");
+console.assert(capacity({ cls: PARK, path: [[31.95, 35.9], [31.95, 35.90065]] }) === 2 * 5 // 61 m: (61 x 0.75 - 12) / 6 = 5 a side
+  && capacity({ cls: PARK, path: [[31.95, 35.9], [31.95, 35.90065]], ends: [] }) === 2 * 7 // mid-street stretch: no corners
+  && capacity({ cls: NO, path: [[31.95, 35.9], [31.95, 35.91]] }) === 0, "capacity");
 const chanceCls = (p) => (p === null ? "off" : p >= 0.6 ? "good" : p >= 0.3 ? "mid" : "bad");
 
 
@@ -307,7 +418,7 @@ function drawMap(dest, lots) {
   const r = state.route;
   if (r) {
     L.polyline(r.points, { color: "#fff", weight: 10, opacity: 1, interactive: false }).addTo(layer);
-    L.polyline(r.points, { color: "#001871", weight: 6, opacity: .9 }).bindTooltip(`Your route: ${Math.round(r.sec / 60)} min`).addTo(layer);
+    L.polyline(r.points, { color: "#2155e6", weight: 6, opacity: .9 }).bindTooltip(`Your route: ${Math.round(r.sec / 60)} min`).addTo(layer);
     for (const j of r.jams) {
       L.polyline(j.path, { color: JAM[j.mag] || JAM[1], weight: 6, opacity: 1 }).bindTooltip(`Slow traffic: +${Math.max(1, Math.round(j.delay / 60))} min`).addTo(layer);
     }
@@ -403,10 +514,9 @@ function render() {
   for (const b of document.querySelectorAll("#dest button")) b.setAttribute("aria-pressed", dest?.id === b.dataset.v);
 
   const lots = (state.area?.lots || []).filter((l) => l.walk <= limit);
-  // Only the part of each street within your walking limit counts (walking speed over the 1.3 detour factor).
-  const radius = limit * P.config.walk_m_per_min / 1.3;
+  // Only stretches you can walk from within your limit count (walking routes, not straight lines).
   state.streetsNow = (state.area?.streets || []).map((st) => {
-    const cap = dest ? capacity(st, [dest.lat, dest.lng], radius) : 0; // after signs, so a no-parking sign means 0 spaces
+    const cap = dest && st.walk <= limit ? capacity(st) : 0; // after signs, so a no-parking sign means 0 spaces
     const f = freeShare(st, state.area, hour, state.day), p = st.cls === NO ? null : anyFree(f, cap);
     return Object.assign(st, { p, c: chanceCls(p), cap, free: Math.round(cap * f) });
   });
@@ -417,7 +527,7 @@ function render() {
     .sort((a, b) => rank(b) - rank(a))
     .filter((st) => { const k = norm(streetName(st)) || st.way; if (names.has(k)) return false; names.add(k); return true; }).slice(0, LETTERS.length);
   state.bestStreets = state.top.slice(0, 2);
-  for (const st of state.top) lookUpName(st); // real names for lettered streets that OpenStreetMap leaves unnamed
+  for (const st of state.top) { lookUpName(st); routeWalk(st, dest); } // real names for lettered streets that OpenStreetMap leaves unnamed
   if (!dest) {
     $("picks").innerHTML = `<article class="card pick none"><h3>Where are you going?</h3><p class="sub">Pick a place above or search anywhere in Amman.</p></article>`;
   } else if (!$("rank").checked) {

@@ -3,16 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#001871">
+<meta name="theme-color" content="#0F172A">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
 <title>ParkAhead Amman</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=24">
+<link rel="stylesheet" href="style.css?v=34">
 </head>
 <body>
 <header class="top">
   <div class="brand">
-    <span class="logo" aria-hidden="true">P</span>
-    <div><h1>ParkAhead</h1><p id="area"></p></div>
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+      <g stroke="#94a3b8" stroke-width="4" stroke-linecap="round"><path d="M5 21h9M3 29h9M6 37h8"/></g>
+      <path d="M36 59C27 49 18 39 18 27a18 18 0 0 1 36 0c0 12-9 22-18 32z" fill="#fff"/>
+      <path d="M31 38V18h6a6.8 6.8 0 0 1 0 13.6h-6" fill="none" stroke="#0F172A" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="51" cy="13" r="5" fill="#22C55E" stroke="#0F172A" stroke-width="3"/></svg>
+    <div><h1>Park<span>Ahead</span></h1><p id="area"></p></div>
   </div></header>
 
 <div class="layout">
@@ -75,7 +80,7 @@
         <h3>Markers</h3>
         <ul>
           <li><i class="k lotk">P</i>Car park</li><li><i class="k lotk best">P</i>Closest car park to your destination</li>
-          <li><i class="k tagbest">Best</i>Top street to try (orange = our pick)</li>
+          <li><i class="k tagbest">Best</i>Top street to try (our pick)</li>
           <li><i class="k signk"></i>No-parking sign seen in street photos</li>
           <li><i class="k destk"></i>Your destination</li><li><i class="k youk"></i>You</li>
         </ul>
@@ -106,8 +111,8 @@
 
 <script src="vendor/leaflet.js"></script>
 <script src="data.js"></script>
-<script src="key.js?v=24"></script>
-<script src="amman.js?v=24"></script>
-<script src="app.js?v=24"></script>
+<script src="key.js?v=34"></script>
+<script src="amman.js?v=34"></script>
+<script src="app.js?v=34"></script>
 </body>
 </html>

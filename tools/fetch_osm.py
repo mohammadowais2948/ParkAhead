@@ -19,14 +19,15 @@ AMENITY = "restaurant|cafe|fast_food|bank|school|university|college|hospital|cli
 PLACES_QUERY = f"""[out:json][timeout:300][bbox:{S},{W},{N},{E}];
 nwr[amenity=parking]; out center;
 (nwr[shop]; nwr[office]; nwr[amenity~"^({AMENITY})$"];); out center;"""
-ROADS = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service"
+ROADS = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|footway|steps|pedestrian|path"
 KINDS = ["shop", "food", "office", "school", "health", "worship", "other"]
 SITE = Path(__file__).resolve().parent.parent / "site"
 CACHE = Path(__file__).resolve().parent / ".osm_cache"  # finished street chunks, so a failed run resumes instead of restarting
 CELL = 0.01
 
-# Street parking classes, shared with the site: 0 parkable, 1 check the signs, 2 no parking.
-PARK, CHECK, NO = 0, 1, 2
+# Street classes, shared with the site: 0 parkable, 1 limited, 2 no parking, 3 walking only (footpaths and stairs:
+# never parked on or drawn, but used to measure real walking routes).
+PARK, CHECK, NO, WALK = 0, 1, 2, 3
 NO_WORDS = {"no", "no_parking", "no_stopping", "fire_lane", "no_standing"}
 YES_WORDS = {"lane", "street_side", "on_kerb", "half_on_kerb", "shoulder", "parallel", "diagonal", "perpendicular", "marked", "yes"}
 
@@ -37,10 +38,12 @@ def street_class(t):
     Amman has almost no parking:* tags, so this is mostly a rule of thumb from the road type; explicit tags win.
     """
     hw = t.get("highway", "").removesuffix("_link")
-    if hw == "service" and t.get("service") != "alley":
-        return None  # driveways, car-park aisles, compound roads
     if t.get("access") in ("private", "no"):
         return None
+    if hw in ("footway", "steps", "pedestrian", "path"):
+        return WALK
+    if hw == "service" and t.get("service") != "alley":
+        return None  # driveways, car-park aisles, compound roads
     tagged = {v for k, v in t.items() if k.startswith("parking:") and k.count(":") <= 2 and not k.endswith(":restriction")}
     tagged |= {v for k, v in t.items() if k.startswith("parking:") and k.endswith(":restriction")}
     if tagged & NO_WORDS and not tagged & YES_WORDS:

@@ -17,6 +17,9 @@ class Core(unittest.TestCase):
         self.assertEqual(c({"highway": "primary", "parking:right": "lane", "parking:left": "no"}), fetch_osm.PARK)
         self.assertIsNone(c({"highway": "service", "service": "driveway"}))
         self.assertIsNone(c({"highway": "residential", "access": "private"}))
+        self.assertEqual(c({"highway": "steps"}), fetch_osm.WALK)
+        self.assertEqual(c({"highway": "footway", "footway": "sidewalk"}), fetch_osm.WALK)
+        self.assertIsNone(c({"highway": "footway", "access": "private"}))
 
     def test_slot(self):
         self.assertEqual(forecast.slot_of("17:29"), "17:15")
